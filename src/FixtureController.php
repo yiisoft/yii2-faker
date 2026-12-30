@@ -6,10 +6,15 @@
  * @license https://www.yiiframework.com/license/
  */
 
+declare(strict_types=1);
+
 namespace yii\faker;
 
+use Faker\Factory;
+use Faker\Generator;
 use Yii;
 use yii\console\Exception;
+use yii\console\ExitCode;
 use yii\helpers\Console;
 use yii\helpers\FileHelper;
 use yii\helpers\VarDumper;
@@ -136,7 +141,7 @@ use yii\helpers\VarDumper;
  * ];
  * ```
  *
- * @property-read \Faker\Generator $generator
+ * @property-read Generator $generator
  *
  * @author Mark Jebri <mark.github@yandex.ru>
  * @since 2.0.0
@@ -152,7 +157,7 @@ class FixtureController extends \yii\console\controllers\FixtureController
      */
     public $fixtureDataPath = '@tests/unit/fixtures/data';
     /**
-     * @var string Language to use when generating fixtures data.
+     * @var string|null Language to use when generating fixtures data.
      */
     public $language;
     /**
@@ -160,15 +165,15 @@ class FixtureController extends \yii\console\controllers\FixtureController
      */
     public $count = 2;
     /**
-     * @var array Additional data providers that can be created by user and will be added to the Faker generator.
+     * @var array<class-string> Additional data providers that can be created by user and will be added to the Faker generator.
      * More info in [Faker](https://github.com/fzaninotto/Faker.) library docs.
      */
     public $providers = [];
 
     /**
-     * @var \Faker\Generator Faker generator instance
+     * @var Generator|null Faker generator instance
      */
-    private $_generator;
+    private ?Generator $_generator = null;
 
 
     /**
@@ -198,7 +203,7 @@ class FixtureController extends \yii\console\controllers\FixtureController
     /**
      * Lists all available fixtures template files.
      */
-    public function actionTemplates()
+    public function actionTemplates(): void
     {
         $foundTemplates = $this->findTemplatesFiles();
 
@@ -224,10 +229,8 @@ class FixtureController extends \yii\console\controllers\FixtureController
      * @throws \yii\base\InvalidParamException
      * @throws \yii\console\Exception
      */
-    public function actionGenerate()
+    public function actionGenerate(string ...$templatesInput): int
     {
-        $templatesInput = func_get_args();
-
         if (empty($templatesInput)) {
             throw new Exception('You should specify input fixtures template files');
         }
@@ -240,44 +243,27 @@ class FixtureController extends \yii\console\controllers\FixtureController
             $this->notifyNotFoundTemplates($notFoundTemplates);
         }
 
-        if (!$foundTemplates) {
-            $this->notifyNoTemplatesFound();
-            return static::EXIT_CODE_NORMAL;
-        }
-
-        if (!$this->confirmGeneration($foundTemplates)) {
-            return static::EXIT_CODE_NORMAL;
-        }
-
-        $templatePath = Yii::getAlias($this->templatePath);
-        $fixtureDataPath = Yii::getAlias($this->fixtureDataPath);
-
-        FileHelper::createDirectory($fixtureDataPath);
-
-        $generatedTemplates = [];
-
-        foreach ($foundTemplates as $templateName) {
-            $this->generateFixtureFile($templateName, $templatePath, $fixtureDataPath);
-            $generatedTemplates[] = $templateName;
-        }
-
-        $this->notifyTemplatesGenerated($generatedTemplates);
+        return $this->generateTemplates($foundTemplates);
     }
 
     /**
-     * Generates all fixtures template path that can be found.
+     * Generates all available fixtures.
      */
-    public function actionGenerateAll()
+    public function actionGenerateAll(): int
     {
-        $foundTemplates = $this->findTemplatesFiles();
+        return $this->generateTemplates($this->findTemplatesFiles());
+    }
 
+    /** @param list<string> $foundTemplates */
+    private function generateTemplates(array $foundTemplates): int
+    {
         if (!$foundTemplates) {
             $this->notifyNoTemplatesFound();
-            return static::EXIT_CODE_NORMAL;
+            return ExitCode::OK;
         }
 
         if (!$this->confirmGeneration($foundTemplates)) {
-            return static::EXIT_CODE_NORMAL;
+            return ExitCode::OK;
         }
 
         $templatePath = Yii::getAlias($this->templatePath);
@@ -285,22 +271,20 @@ class FixtureController extends \yii\console\controllers\FixtureController
 
         FileHelper::createDirectory($fixtureDataPath);
 
-        $generatedTemplates = [];
-
         foreach ($foundTemplates as $templateName) {
             $this->generateFixtureFile($templateName, $templatePath, $fixtureDataPath);
-            $generatedTemplates[] = $templateName;
         }
 
-        $this->notifyTemplatesGenerated($generatedTemplates);
+        $this->notifyTemplatesGenerated($foundTemplates);
+        return ExitCode::OK;
     }
 
     /**
      * Notifies user that given fixtures template files were not found.
-     * @param array $templatesNames
+     * @param string[] $templatesNames
      * @since 2.0.4
      */
-    protected function notifyNotFoundTemplates($templatesNames)
+    protected function notifyNotFoundTemplates($templatesNames): void
     {
         $this->stdout("The following fixtures templates were NOT found:\n\n", Console::FG_RED);
 
@@ -315,7 +299,7 @@ class FixtureController extends \yii\console\controllers\FixtureController
      * Notifies user that there was not found any files matching given input conditions.
      * @since 2.0.4
      */
-    protected function notifyNoTemplatesFound()
+    protected function notifyNoTemplatesFound(): void
     {
         $this->stdout("No fixtures template files matching input conditions were found under the path:\n\n", Console::FG_RED);
         $this->stdout("\t " . Yii::getAlias($this->templatePath) . " \n\n", Console::FG_GREEN);
@@ -323,10 +307,10 @@ class FixtureController extends \yii\console\controllers\FixtureController
 
     /**
      * Notifies user that given fixtures template files were generated.
-     * @param array $templatesNames
+     * @param string[] $templatesNames
      * @since 2.0.4
      */
-    protected function notifyTemplatesGenerated($templatesNames)
+    protected function notifyTemplatesGenerated($templatesNames): void
     {
         $this->stdout("The following fixtures template files were generated:\n\n", Console::FG_YELLOW);
 
@@ -339,10 +323,10 @@ class FixtureController extends \yii\console\controllers\FixtureController
 
     /**
      * Notifies user about templates which could be generated.
-     * @param array $templatesNames
+     * @param string[] $templatesNames
      * @since 2.0.4
      */
-    protected function notifyTemplatesCanBeGenerated($templatesNames)
+    protected function notifyTemplatesCanBeGenerated($templatesNames): void
     {
         $this->stdout('Template files path: ', Console::FG_YELLOW);
         $this->stdout(Yii::getAlias($this->templatePath) . "\n\n", Console::FG_GREEN);
@@ -357,49 +341,33 @@ class FixtureController extends \yii\console\controllers\FixtureController
     /**
      * Returns array containing fixtures templates file names. You can specify what files to find
      * by the given parameter.
-     * @param array $templatesNames template file names to search. If empty then all files will be searched.
-     * @return array
+     * @param string[] $templatesNames template file names to search. If empty then all files will be searched.
+     * @return list<string>
      * @since 2.0.4
      */
     protected function findTemplatesFiles(array $templatesNames = [])
     {
-        $findAll = ($templatesNames == []);
+        $directory = rtrim(Yii::getAlias($this->templatePath), '/\\');
+        $patterns = array_map(static fn (string $name): string => $name . '.php', $templatesNames);
+        /** @var list<string> $files */
+        $files = FileHelper::findFiles($directory, ['only' => $patterns ?: ['*.php']]);
 
-        if ($findAll) {
-            $files = FileHelper::findFiles(Yii::getAlias($this->templatePath), ['only' => ['*.php']]);
-        } else {
-            $filesToSearch = [];
-
-            foreach ($templatesNames as $fileName) {
-                $filesToSearch[] = $fileName . '.php';
-            }
-
-            $files = FileHelper::findFiles(Yii::getAlias($this->templatePath), ['only' => $filesToSearch]);
-        }
-
-        $foundTemplates = [];
-
-        foreach ($files as $fileName) {
-            // strip templatePath from current template's full path
-            $relativeName = str_replace(Yii::getAlias($this->templatePath) . DIRECTORY_SEPARATOR, '', $fileName);
-            $relativeDir = dirname($relativeName) == '.' ? '' : dirname($relativeName) . '/';
-            // strip extension
-            $relativeName = $relativeDir . basename($relativeName, '.php');
-            $foundTemplates[] = $relativeName;
-        }
-
-        return $foundTemplates;
+        $prefixLength = strlen($directory) + 1;
+        return array_map(
+            static fn (string $file): string => str_replace('\\', '/', substr($file, $prefixLength, -4)),
+            $files
+        );
     }
 
     /**
      * Returns Faker generator instance. Getter for private property.
-     * @return \Faker\Generator
+     * @return Generator
      */
     public function getGenerator()
     {
         if ($this->_generator === null) {
-            $language = $this->language === null ? Yii::$app->language : $this->language;
-            $this->_generator = \Faker\Factory::create(str_replace('-', '_', $language));
+            $language = $this->language ?? Yii::$app->language ?? Factory::DEFAULT_LOCALE;
+            $this->_generator = Factory::create(str_replace('-', '_', $language));
         }
         return $this->_generator;
     }
@@ -407,7 +375,7 @@ class FixtureController extends \yii\console\controllers\FixtureController
     /**
      * Check if the template path and migrations path exists and writable.
      */
-    public function checkPaths()
+    public function checkPaths(): void
     {
         $path = Yii::getAlias($this->templatePath, false);
 
@@ -419,7 +387,7 @@ class FixtureController extends \yii\console\controllers\FixtureController
     /**
      * Adds users providers to the faker generator.
      */
-    public function addProviders()
+    public function addProviders(): void
     {
         foreach ($this->providers as $provider) {
             $this->generator->addProvider(new $provider($this->generator));
@@ -428,7 +396,7 @@ class FixtureController extends \yii\console\controllers\FixtureController
 
     /**
      * Returns exported to the string representation of given fixtures array.
-     * @param array $fixtures
+     * @param array<string, array<array-key, mixed>> $fixtures
      * @return string exported fixtures format
      */
     public function exportFixtures($fixtures)
@@ -440,13 +408,17 @@ class FixtureController extends \yii\console\controllers\FixtureController
      * Generates fixture from given template
      * @param string $_template_ the fixture template file
      * @param int $index the current fixture index
-     * @return array fixture
+     * @return array<array-key, mixed> fixture
      */
     public function generateFixture($_template_, $index)
     {
         // $faker and $index are exposed to the template file
         $faker = $this->getGenerator();
-        return require($_template_);
+        $fixture = require $_template_;
+        if (!is_array($fixture)) {
+            throw new Exception("Fixture template \"{$_template_}\" must return an array.");
+        }
+        return $fixture;
     }
 
     /**
@@ -455,7 +427,7 @@ class FixtureController extends \yii\console\controllers\FixtureController
      * @param string $templatePath path where templates are stored
      * @param string $fixtureDataPath fixture data path where generated file should be written
      */
-    public function generateFixtureFile($templateName, $templatePath, $fixtureDataPath)
+    public function generateFixtureFile($templateName, $templatePath, $fixtureDataPath): void
     {
         $fixtures = [];
 
@@ -478,7 +450,7 @@ class FixtureController extends \yii\console\controllers\FixtureController
 
     /**
      * Prompts user with message if he confirm generation with given fixture templates files.
-     * @param array $files
+     * @param string[] $files
      * @return bool
      */
     public function confirmGeneration($files)

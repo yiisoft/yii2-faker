@@ -6,71 +6,124 @@
  * @license https://www.yiiframework.com/license/
  */
 
+declare(strict_types=1);
+
 namespace yiiunit\faker;
 
-use Yii;
+use PHPUnit\Framework\Attributes\Group;
+use yii\base\ActionEvent;
+use yii\helpers\FileHelper;
+use yiiunit\faker\data\providers\Book;
 use yii\faker\FixtureController;
 use yii\console\Exception as ConsoleException;
 
-/**
- * Unit test for [[\yii\faker\FixtureController]].
- * @see FixtureController
- *
- * @group console
- */
-class FixtureControllerTest extends TestCase
+#[Group('console')]
+final class FixtureControllerTest extends TestCase
 {
-    /**
-     * @var FixtureConsoledController
-     */
-    private $_fixtureController;
+    private TestFixtureController $controller;
+    private string $directory;
 
-
-    /**
-     * {@inheritdoc}
-     */
     protected function setUp(): void
     {
         parent::setUp();
-
-        if (defined('HHVM_VERSION')) {
-            // https://github.com/facebook/hhvm/issues/1447
-            $this->markTestSkipped('Can not test on HHVM because require is cached.');
-        }
-
-        $this->mockApplication();
-
-        $this->_fixtureController = Yii::createObject([
-            'class' => 'yiiunit\faker\FixtureConsoledController',
+        $app = $this->mockApplication();
+        $this->directory = sys_get_temp_dir() . '/yii-faker-' . bin2hex(random_bytes(8));
+        FileHelper::createDirectory($this->directory);
+        $this->controller = new TestFixtureController('fixture-faker', $app, [
             'interactive' => false,
-            'fixtureDataPath' => '@runtime/faker',
-            'templatePath' => '@yiiunit/faker/data/templates'
-        ], ['fixture-faker', Yii::$app]);
+            'fixtureDataPath' => $this->directory . '/data',
+            'templatePath' => '@yiiunit/faker/data/templates',
+        ]);
     }
 
-    /**
-     * {@inheritdoc}
-     */
-    public function tearDown(): void
+    protected function tearDown(): void
     {
-        @unlink(Yii::getAlias('@runtime/faker/user.php'));
-        @unlink(Yii::getAlias('@runtime/faker/profile.php'));
-        @unlink(Yii::getAlias('@runtime/faker/book.php'));
+        if (isset($this->directory)) {
+            FileHelper::removeDirectory($this->directory);
+        }
         parent::tearDown();
+    }
+
+    public function testListsTemplates(): void
+    {
+        $this->controller->run('templates');
+        foreach (['book', 'profile', 'user'] as $name) {
+            $this->assertStringContainsString("* $name\n", $this->controller->output);
+        }
+        $this->assertDirectoryDoesNotExist($this->controller->fixtureDataPath);
+    }
+
+    public function testEmptyDirectory(): void
+    {
+        $this->controller->templatePath = $this->directory;
+        foreach (['templates', 'generate-all'] as $action) {
+            $this->controller->output = '';
+            $this->controller->run($action);
+            $this->assertStringContainsString('No fixtures template files', $this->controller->output);
+            $this->assertDirectoryDoesNotExist($this->controller->fixtureDataPath);
+        }
+    }
+
+    public function testDecliningGenerationPreservesExistingFile(): void
+    {
+        $this->controller->interactive = true;
+        FileHelper::createDirectory($this->controller->fixtureDataPath);
+        $file = $this->controller->fixtureDataPath . '/user.php';
+        file_put_contents($file, 'original');
+        $this->assertSame(0, $this->controller->actionGenerate('user'));
+        $this->assertStringContainsString('Generate above fixtures?', $this->controller->output);
+        $this->assertSame('original', file_get_contents($file));
+    }
+
+    public function testCancelledActionSkipsPathCheck(): void
+    {
+        $this->controller->templatePath = '@missing';
+        $this->controller->on(FixtureController::EVENT_BEFORE_ACTION, static function (ActionEvent $event): void {
+            $event->isValid = false;
+        });
+        $this->controller->run('templates');
+        $this->assertSame('', $this->controller->output);
+    }
+
+    public function testNestedTemplateReceivesIndex(): void
+    {
+        $this->controller->templatePath = $this->directory . '/templates';
+        FileHelper::createDirectory($this->controller->templatePath . '/nested');
+        file_put_contents($this->controller->templatePath . '/nested/item.php', '<?php return ["id" => $index];');
+        $this->assertSame(0, $this->controller->run('generate-all'));
+        $this->assertSame([
+            'nested/item0' => ['id' => 0],
+            'nested/item1' => ['id' => 1],
+        ], require $this->controller->fixtureDataPath . '/nested/item.php');
+    }
+
+    public function testInvalidTemplateDoesNotWriteFixture(): void
+    {
+        $this->controller->templatePath = $this->directory;
+        file_put_contents($this->directory . '/invalid.php', '<?php return false;');
+        $this->expectException(ConsoleException::class);
+        $this->expectExceptionMessage('invalid.php" must return an array.');
+        try {
+            $this->controller->actionGenerate('invalid');
+        } finally {
+            $this->assertFileDoesNotExist($this->controller->fixtureDataPath . '/invalid.php');
+        }
     }
 
     public function testGenerateOne(): void
     {
-        $filename = Yii::getAlias('@runtime/faker/user.php');
+        $filename = $this->controller->fixtureDataPath . '/user.php';
         $this->assertFileDoesNotExist($filename, 'file to be generated should not exist before');
 
-        $this->_fixtureController->actionGenerate('user');
+        $this->controller->actionGenerate('user');
         $this->assertFileExists($filename, 'fixture template file should be generated');
 
-        $generatedData = require Yii::getAlias('@runtime/faker/user.php');
+        $generatedData = require $this->controller->fixtureDataPath . '/user.php';
+        $this->assertIsArray($generatedData);
         $this->assertCount(2, $generatedData, 'by default only 2 fixtures should be generated');
 
         foreach ($generatedData as $fixtureData) {
+            $this->assertIsArray($fixtureData);
             $this->assertNotNull($fixtureData['username'], 'generated "username" should not be empty');
             $this->assertNotNull($fixtureData['email'], 'generated "email" should not be empty');
             $this->assertNotNull($fixtureData['auth_key'], 'generated "auth_key" should not be empty');
@@ -81,31 +134,33 @@ class FixtureControllerTest extends TestCase
 
     public function testGenerateBoth(): void
     {
-        $userFilename = Yii::getAlias('@runtime/faker/user.php');
+        $userFilename = $this->controller->fixtureDataPath . '/user.php';
         $this->assertFileDoesNotExist($userFilename, 'file to be generated should not exist before');
 
-        $profileFilename = Yii::getAlias('@runtime/faker/profile.php');
+        $profileFilename = $this->controller->fixtureDataPath . '/profile.php';
         $this->assertFileDoesNotExist($profileFilename, 'file to be generated should not exist before');
 
-        $this->_fixtureController->actionGenerate('user', 'profile');
+        $this->assertSame(0, $this->controller->run('generate', ['user', 'profile']));
         $this->assertFileExists($userFilename, 'fixture template file should be generated');
         $this->assertFileExists($profileFilename, 'fixture template file should be generated');
     }
 
     public function testGenerateNotFound(): void
     {
-        $fileName = Yii::getAlias('@runtime/faker/not_existing_template.php');
-        $this->_fixtureController->actionGenerate('not_existing_template');
+        $fileName = $this->controller->fixtureDataPath . '/not_existing_template.php';
+        $this->assertSame(0, $this->controller->actionGenerate('not_existing_template'));
+        $this->assertStringContainsString('NOT found', $this->controller->output);
+        $this->assertStringContainsString('not_existing_template', $this->controller->output);
         $this->assertFileDoesNotExist($fileName, 'not existing template should not be generated');
     }
 
     public function testGenerateProvider(): void
     {
-        $bookFilename = Yii::getAlias('@runtime/faker/book.php');
+        $bookFilename = $this->controller->fixtureDataPath . '/book.php';
         $this->assertFileDoesNotExist($bookFilename, 'file to be generated should not exist before');
 
-        $this->_fixtureController->providers[] = 'yiiunit\faker\data\providers\Book';
-        $this->_fixtureController->run('generate', ['book']);
+        $this->controller->providers[] = Book::class;
+        $this->controller->run('generate', ['book']);
         $this->assertFileExists($bookFilename, 'fixture template file should be generated');
     }
 
@@ -114,7 +169,7 @@ class FixtureControllerTest extends TestCase
         $this->expectException(ConsoleException::class);
         $this->expectExceptionMessage('You should specify input fixtures template files');
 
-        $this->_fixtureController->actionGenerate();
+        $this->controller->actionGenerate();
     }
 
     public function testWrongTemplatePathException(): void
@@ -122,49 +177,53 @@ class FixtureControllerTest extends TestCase
         $this->expectException(ConsoleException::class);
         $this->expectExceptionMessage('The template path "@not/existing/fixtures/templates/path" does not exist');
 
-        $this->_fixtureController->templatePath = '@not/existing/fixtures/templates/path';
-        $this->_fixtureController->run('generate', ['user']);
+        $this->controller->templatePath = '@not/existing/fixtures/templates/path';
+        $this->controller->run('generate', ['user']);
     }
 
     public function testGenerateParticularTimes(): void
     {
-        $filename = Yii::getAlias('@runtime/faker/user.php');
+        $filename = $this->controller->fixtureDataPath . '/user.php';
         $this->assertFileDoesNotExist($filename, 'file to be generated should not exist before');
 
-        $this->_fixtureController->count = 5;
-        $this->_fixtureController->actionGenerate('user');
+        $this->controller->count = 5;
+        $this->controller->actionGenerate('user');
         $this->assertFileExists($filename, 'fixture template file should be generated');
 
-        $generatedData = require Yii::getAlias('@runtime/faker/user.php');
+        $generatedData = require $this->controller->fixtureDataPath . '/user.php';
+        $this->assertIsArray($generatedData);
         $this->assertCount(5, $generatedData, 'exactly 5 fixtures should be generated for the given template');
     }
 
-    public function testGenerateParticlularLanguage(): void
+    public function testGenerateParticularLanguage(): void
     {
-        $filename = Yii::getAlias('@runtime/faker/profile.php');
+        $filename = $this->controller->fixtureDataPath . '/profile.php';
         $this->assertFileDoesNotExist($filename, 'file to be generated should not exist before');
 
-        $this->_fixtureController->language = 'ru_RU';
-        $this->_fixtureController->actionGenerate('profile');
+        $this->controller->language = 'ru_RU';
+        $this->controller->actionGenerate('profile');
         $this->assertFileExists($filename, 'fixture template file should be generated');
 
-        $generatedData = require Yii::getAlias('@runtime/faker/profile.php');
-        $this->assertEquals(1, preg_match('/^[а-яё]*$/iu', $generatedData['profile0']['first_name']), 'generated value should be in ru-RU language but is: ' . $generatedData['profile0']['first_name']);
+        $generatedData = require $this->controller->fixtureDataPath . '/profile.php';
+        $this->assertIsArray($generatedData);
+        $this->assertIsArray($generatedData['profile0']);
+        $this->assertIsString($generatedData['profile0']['first_name']);
+        $this->assertMatchesRegularExpression('/^[а-яё]+$/iu', $generatedData['profile0']['first_name']);
     }
 
     public function testGenerateAll(): void
     {
-        $userFilename = Yii::getAlias('@runtime/faker/user.php');
+        $userFilename = $this->controller->fixtureDataPath . '/user.php';
         $this->assertFileDoesNotExist($userFilename, 'file to be generated should not exist before');
 
-        $profileFilename = Yii::getAlias('@runtime/faker/profile.php');
+        $profileFilename = $this->controller->fixtureDataPath . '/profile.php';
         $this->assertFileDoesNotExist($profileFilename, 'file to be generated should not exist before');
 
-        $bookFilename = Yii::getAlias('@runtime/faker/book.php');
+        $bookFilename = $this->controller->fixtureDataPath . '/book.php';
         $this->assertFileDoesNotExist($bookFilename, 'file to be generated should not exist before');
 
-        $this->_fixtureController->providers[] = 'yiiunit\faker\data\providers\Book';
-        $this->_fixtureController->run('generate-all');
+        $this->controller->providers[] = Book::class;
+        $this->controller->run('generate-all');
 
         $this->assertFileExists($userFilename, 'fixture template file should be generated');
         $this->assertFileExists($profileFilename, 'fixture template file should be generated');
@@ -172,9 +231,24 @@ class FixtureControllerTest extends TestCase
     }
 }
 
-class FixtureConsoledController extends FixtureController
+final class TestFixtureController extends FixtureController
 {
-    public function stdout($string)
+    public string $output = '';
+
+    #[\Override]
+    public function stdout($string): int
     {
+        $this->output .= $string;
+        return strlen($string);
+    }
+
+    #[\Override]
+    public function confirm($message, $default = false): bool
+    {
+        if ($this->interactive) {
+            $this->stdout($message);
+            return false;
+        }
+        return parent::confirm($message, $default);
     }
 }
